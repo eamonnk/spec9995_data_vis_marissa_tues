@@ -1,0 +1,364 @@
+---
+title: "Geospatial Visualisations 1 - Lab 11 - Winter Olymoics medals"
+output:
+  flexdashboard::flex_dashboard:
+    orientation: columns
+runtime: shiny
+
+# Lab 11 - submission
+# student name = eamonn kelly
+# student number = D24127620
+# student01.12.2026
+---
+
+
+### install required packages
+```{r}
+packages <- c(
+   "maps",      # the maps package >> https://cran.r-project.org/web/packages/maps/index.html not a current up to date list
+  "mapproj", # needed for coord map and used in albers, mercator and gilbert projectsions
+  "ggplot2",         # Data visualization (histograms, QQ plots, diagnostic plots)
+  "flexdashboard",   # dashboad, charts cards etc package
+  "shiny",           # for filters make sure graphs are reactive the filters and can be rendered
+  "tidyverse",      # data wrangling package
+  "reshape2",
+  "sqldf"
+)
+
+quiet_library <- function(pkg) {
+  suppressMessages(suppressWarnings({
+    if (!requireNamespace(pkg, quietly = TRUE)) {
+      install.packages(pkg, dependencies = TRUE)
+    }
+    library(pkg, character.only = TRUE)
+  }))
+}
+
+# Install any that are missing
+installed <- packages %in% rownames(installed.packages())
+if (any(!installed)) {
+  message("Installing missing packages: ", paste(packages[!installed], collapse = ", "))
+  install.packages(packages[!installed], dependencies = TRUE)
+}
+
+# Apply the function to load the packages 
+invisible(lapply(packages, quiet_library))
+```
+
+
+### have a look at feature data
+```{r}
+# set set to source file location > session > set working directory ? to source file location
+
+#defining where datag file is in folder structure - stndardise it
+datalocation <- file.path("./")
+datapath <- file.path(datalocation,'OlympicGames.csv')
+
+#Load data csv file
+og_df<- read.csv(datapath)
+colnames(og_df) <- tolower(colnames(og_df))
+
+# object type and size
+cat("========\n")
+cat("the data object is type =", class(og_df), "\n")
+cat("rows =", nrow(og_df), " columns =", ncol(og_df), "\n")
+cat("========\n")
+
+# column / feature names and types
+cat("\n==== column / feature names and types ====\n")
+str(og_df)
+
+# view the datafram object, see what object type we are dealign with
+cat("\n======== \n")
+cat("the data object is type = ", class(og_df) )
+cat("\n========\n ")
+
+# see what the clumn / feeature names are
+cat("====column / featurs namnes ==== \n")
+colnames(og_df)
+cat("======== \n")
+
+
+# 
+# have a lok at te features, see what the data is like
+# the nunber of unique values and the first few
+cat("\n==== feature data ====\n")
+for (col in colnames(og_df)) {
+  vals <- unique(og_df[[col]])
+  cat("\n--", col, "--", length(vals), "distinct values\n")
+  print(head(vals))
+}
+
+# have a lok at the missing values per feature
+cat("\n==== missing values per column ====\n")
+print(colSums(is.na(og_df)))
+
+
+```
+
+### have a look at most gold medals per country in tables
+```{r}
+# run sql query ont he data to get medal data per country and put it in a list
+resultsmedalsgold<-sqldf("
+                         select country, count(Medal) as gold
+                         from og_df 
+                         where Medal=='gold' 
+                         group by country")
+
+# just check the object type is stilla data rame
+cat("======== \n")
+cat("the data object is type = ", class(resultsmedalsgold) )
+
+
+
+# un sorted gold medal table
+resultsmedalsgold
+
+# sort the gold medal table to top 10
+resultsmedalsgold <- resultsmedalsgold[order(resultsmedalsgold$gold, decreasing = TRUE), ]
+
+
+head(resultsmedalsgold, 10)
+
+```
+
+
+
+# lets load map package and see what countries are listed if they match our countries
+
+```{r}
+# create the map data
+world_map <- map_data("world", wrap = c(-180,180))
+# quick lok at some of the countries in the world_map list
+head(sort(unique(world_map$region)))
+# check what 
+cat("====countries in oru list not in world_map list==== \n")
+missing_countries <- setdiff(unique(og_df$country), unique(world_map$region))
+missing_countries
+```
+# get list of current country nakes - see if can match to any ones we are missing 
+# using iso country table list that comes with maps package
+```{r}
+# iso3166 copmes wiht the maps package, https://rdrr.io/cran/maps/man/iso3166.html
+data(iso3166)   
+
+# get countries in our data that dont match any region in thw world map
+missing_countries <- setdiff(unique(og_df$country), unique(world_map$region))
+
+# for every un macthed name search the iso name sfor it
+for (x in missing_countries) {
+  # cna use grepl to get partial name matches
+  # ignore case so capitals dont' throw erro is missing correct case
+  hits <- iso3166[grepl(x, iso3166$ISOname, ignore.case = TRUE), c("a3", "ISOname", "mapname")]
+  cat("\n----", x, "----\n")
+  if (nrow(hits) == 0) cat("no match - not a current ISO country\n") else print(hits)
+}
+
+```
+
+# United states and Britain will rename to match country nae in map
+# i.e. United States > USA and Britain  > UK
+# 6 countries no longer exist so we need to deal with those?
+# Soviet UNion + United team = Russia
+# East germany + West Germany  = germanu
+# Czechoslovakia = Czech Republic
+# we will leave Yugoslavia out, as hardc t integarte woudl require more time to address properly.
+```{r}
+
+# Data and map spell two countries differently - recode a copy for mapping only
+# some countries no linger exist
+to_map_name <- function(x) {
+  x[x == "United States"] <- "USA"
+  x[x == "Britain"]       <- "UK"
+  x[x %in% c("Soviet Union", "Unified Team")]  <- "Russia"
+  x[x %in% c("East Germany", "West Germany")]  <- "Germany"
+  x[x == "Czechoslovakia"]                     <- "Czech Republic"
+  x
+}
+
+# we'll apply the recoded countries to the copy of the godl medal table
+gold_map <- resultsmedalsgold
+gold_map$country <- to_map_name(gold_map$country)
+
+#re-total - merged countries now have several rows each i.e. Grmany ahs 3 rows...
+# so need to aggregate or sum them
+gold_map <- aggregate(gold ~ country, data = gold_map, FUN = sum)
+
+# check everything now matches the map , will be zero
+setdiff(gold_map$country, unique(world_map$region))
+
+# check the merged totals
+gold_map[gold_map$country %in% c("Germany", "Russia", "Czech Republic"), ]
+# expect: Czech Republic 9, Germany 136, Russia 136
+
+# our base map, countries in ligth grey with white borders
+gg <- ggplot(world_map, aes(map_id = region)) +
+  geom_map(data = world_map, map = world_map, fill = "grey85", colour = "white", linewidth = 0.1)
+
+# gold medal layer on top of the base map
+g <- gg +
+  geom_map(data = gold_map, aes(fill = gold, map_id = country), map = world_map) +
+  expand_limits(x = world_map$long, y = world_map$lat) +
+  scale_fill_gradientn(colors = c("lightyellow", "darkgoldenrod")) +
+  labs(title = "Winter Olympics 1924-2014 - total gold medals by country",
+       subtitle = "Former states (Soviet Union, East/West Germany etc.merged into  current countries",
+       fill = "Gold") +
+  # no axes or grid, just the map
+  theme_void()
+# no projection jst the default
+g
+
+# the projection definitions
+g1 <- g + coord_map("albers", lat0 = 39, lat1 = 45)+labs(title = "Gold medals per Country - Albers projection")
+g2 <- g + coord_map("mercator", xlim = c(-180, 180), ylim = c(-60, 85)) +labs(title = "Gold medals per Country - Mercator projection")
+g3 <- g + coord_map("gilbert")+labs(title = "Gold medals per Country - Gilbert projection")
+g1
+g2
+g3
+
+```
+
+# Question 1 - which country won the most silver medals since 2000?
+
+```{r}
+# we'll get silver medals per country for hames from 200 on
+# we'll order by most silver first
+silver2000 <- sqldf("
+  select country, count(medal) as silver
+  from og_df
+  where medal = 'silver' and year >= 2000
+  group by country
+  order by silver desc")
+# have a lok at the data, top 10
+head(silver2000, 10)
+
+# match names to the map (only USA / UK matter here - no former states after 2000)
+silver_map <- silver2000
+silver_map$country <- to_map_name(silver_map$country)
+# have to re-total again becais eof cuontry mergers
+silver_map <- aggregate(silver ~ country, data = silver_map, FUN = sum)
+
+# check every country now matches a mao region, a double check to verify at run time
+# shoudjl eb zero
+setdiff(silver_map$country, unique(world_map$region))   
+
+# hard to interpet colours as using silver shades and they are similar so includein the numebrs
+# in the title also to call it out and be explicit
+q1_map <- gg +
+  # start from the grey base of world map
+  geom_map(data = silver_map, aes(fill = silver, map_id = country), map = world_map) +
+  # make sure the whoel worl is visible
+  expand_limits(x = world_map$long, y = world_map$lat) +
+  # light grey / dary grey is many
+  scale_fill_gradientn(colors = c("grey95", "grey20")) +
+  labs(title = "Q1: Silver medals since 2000 - Germany has won the most (47)",
+       subtitle = "Winter Olympics 2002-2014. USA 44, Canada 30, Russia 26, Norway 26",
+       fill = "Silver") +
+  # remove axes and grd, just display the map
+  theme_void()
+# no prejection just default
+q1_map
+
+# same map in a projection, as in the lab
+q1_map + coord_map("gilbert") + labs(title = "Q1: Silver medals since 2000 (Gilbert projection)")
+                   
+```
+
+### Question 2 - How is the gender balance amongst the United States gold medalist?
+
+```{r}
+#sql query to find groupig by gender for gold medal USA from the df getthe year, gender and gold count
+usgold <- sqldf("
+  select year, gender, count(medal) as gold
+  from og_df
+  where medal = 'gold' and country = 'United States'
+  group by year, gender")
+
+# overall total by gender across all games
+sqldf("select gender, sum(gold) as gold from usgold group by gender")
+
+# factpr(year) = >> trat each games as a separate category, 
+# only years with us golds get a bar, no empty gaps
+ggplot(usgold, aes(x = factor(year), y = gold, fill = gender)) +
+  #stacked bar chart, men + womeon + mixed
+  geom_col() +
+  labs(title = "Q2: US gold medals per Games by gender",
+       x = "Year", y = "Gold medals") +
+  theme_minimal() +
+  # we'll rotate the year albels so they dont' overlap
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+
+
+
+```
+
+```{r}
+# gold medals per country ,and gender
+gender_gold <- sqldf("
+  select country,
+         sum(gender = 'Women') as women,
+         sum(gender = 'Men')   as men,
+         sum(gender = 'Mixed') as mixed,
+         count(medal)          as total
+  from og_df
+  where medal = 'gold'
+  group by country")
+
+# match names to the map + re-total merged countries
+gender_gold$country <- to_map_name(gender_gold$country)
+# have to re-total bacause of merged contries ie.. russia has several rows
+gender_gold <- aggregate(cbind(women, men, mixed, total) ~ country, data = gender_gold, FUN = sum)
+
+# % of each country's gold won by women, rounded to 1 decinal place
+gender_gold$pct_women <- round(100 * gender_gold$women / gender_gold$total, 1)
+
+# only countries with 5+ golds as less gives a very small result
+gender_map <- gender_gold[gender_gold$total >= 5, ]
+# show the tabel biggets gold winners first, order it
+gender_map[order(-gender_map$total), ]
+
+# start form the grey base
+q2_map <- gg +
+  # colour countries by colour women
+  geom_map(data = gender_map, aes(fill = pct_women, map_id = country), map = world_map) +
+  # make sure the whle world is in view
+  expand_limits(x = world_map$long, y = world_map$lat) +
+  # divergign scale
+  scale_fill_gradient2(low = "#4C78A8", mid = "white", high = "#E45756",
+                       midpoint = 50, limits = c(0, 100),
+                       name = "% of gold\nwon by women") +
+  # text box placed over the usa to cal ltou gender split
+  annotate("label", x = -100, y = 38, label = "USA: 40.6% women\n(39 of 96 gold)", size = 3) +
+  labs(title = "Q2: US gold medals are 59% men / 41% women (no projection - long/lat grid)",
+       subtitle = "Share of each country's Winter Olympic gold won by women, 1924-2014 (countries with 5+ gold). White = 50/50",
+       caption = "US: 56 men's, 39 women's, 1 mixed gold") +
+  # remove axis and grid, we'll just ahve the map
+  theme_void()
+q2_map
+```
+
+
+# Question 3 - What are the best sports for Sweden, USA, Austria and Switzerland?
+
+```{r}
+# sql query to sort per country and sport and medal count, al medals, gold, silver and bronze.
+q3 <- sqldf("
+  select country, sport, count(medal) as medals
+  from og_df
+  where country in ('Sweden', 'United States', 'Austria', 'Switzerland')
+  group by country, sport")
+
+# we'll draw one horizontal bar chart per country  showong how many medals each country won for wach sport.
+# te-order sorts by medal count
+ggplot(q3, aes(x = reorder(sport, medals), y = medals)) +
+  # one bar per sport
+  geom_col(fill = "steelblue") +
+  # turn bars sideways
+  coord_flip() +
+  # one panel per country, free_x gives each panel its pwn cutn scale, so read separately
+  facet_wrap(~ country, scales = "free_x") +
+  #no label needed on sport axis and count on y axis
+  labs(title = "Q3: Medals by sport for each country", x = NULL, y = "Medals") +
+  #clean white background
+  theme_minimal()
+```
